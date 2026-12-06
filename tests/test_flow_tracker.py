@@ -63,9 +63,9 @@ class TestFlowTracker(unittest.TestCase):
         self.assertTrue(any(m.startswith("rafaga_flujo:4/") for m in motivos))
         self.assertEqual(metricas["rafaga_ventana"], 4)
 
-        # Tras avanzar 12 segundos (> window_sec=10.0), la ventana previa caduca
+        # Tras avanzar hasta 215.0 (12.0s desde 203.0 > window_sec=10.0), la ráfaga previa caduca
         sev_despues, _, metricas_despues = self.tracker.evaluar(
-            ahora=212.5,
+            ahora=215.0,
             pid=3333,
             uid=1000,
             proceso="worker",
