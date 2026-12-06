@@ -24,7 +24,9 @@ UMBRAL_DISPERSION_PUERTOS = 4
 
 bpf_source = """
 #include <uapi/linux/ptrace.h>
+#include <uapi/linux/in.h>
 #include <linux/sched.h>
+#include <linux/socket.h>
 #include <net/sock.h>
 
 struct net_flow_evt_t {
@@ -38,15 +40,26 @@ struct net_flow_evt_t {
 
 BPF_PERF_OUTPUT(net_flow_events);
 
-int on_tcp_v4_connect(struct pt_regs *ctx, struct sock *sk) {
-    if (sk == NULL) {
+int on_tcp_v4_connect(struct pt_regs *ctx, struct sock *sk, struct sockaddr *uaddr) {
+    if (sk == NULL || uaddr == NULL) {
         return 0;
     }
 
+    sa_family_t family = 0;
+    bpf_probe_read_kernel(&family, sizeof(family), &uaddr->sa_family);
+    if (family != AF_INET) {
+        return 0;
+    }
+
+    struct sockaddr_in *sin = (struct sockaddr_in *)uaddr;
     u32 daddr = 0;
     u16 dport = 0;
-    bpf_probe_read_kernel(&daddr, sizeof(daddr), &sk->__sk_common.skc_daddr);
-    bpf_probe_read_kernel(&dport, sizeof(dport), &sk->__sk_common.skc_dport);
+    bpf_probe_read_kernel(&daddr, sizeof(daddr), &sin->sin_addr.s_addr);
+    bpf_probe_read_kernel(&dport, sizeof(dport), &sin->sin_port);
+
+    if (daddr == 0 || dport == 0) {
+        return 0;
+    }
 
     struct task_struct *task = (struct task_struct *)bpf_get_current_task();
     struct task_struct *parent = NULL;
@@ -73,7 +86,12 @@ int on_tcp_v4_connect(struct pt_regs *ctx, struct sock *sk) {
 class FlowTracker:
     """Rastrea estado por flujo y detecta ráfagas o dispersión de puertos."""
 
-    def __init__(self, window_sec: float = VENTANA_SEGUNDOS, burst_limit: int = UMBRAL_RAFAGA, spread_limit: int = UMBRAL_DISPERSION_PUERTOS):
+    def __init__(
+        self,
+        window_sec: float = VENTANA_SEGUNDOS,
+        burst_limit: int = UMBRAL_RAFAGA,
+        spread_limit: int = UMBRAL_DISPERSION_PUERTOS,
+    ):
         self.window_sec = window_sec
         self.burst_limit = burst_limit
         self.spread_limit = spread_limit
@@ -84,7 +102,15 @@ class FlowTracker:
         while dq and (ahora - dq[0][0]) > self.window_sec:
             dq.popleft()
 
-    def evaluar(self, ahora: float, pid: int, uid: int, proceso: str, ip_dst: str, puerto_dst: int) -> tuple[str, list[str], dict]:
+    def evaluar(
+        self,
+        ahora: float,
+        pid: int,
+        uid: int,
+        proceso: str,
+        ip_dst: str,
+        puerto_dst: int,
+    ) -> tuple[str, list[str], dict]:
         clave_flujo = (proceso, ip_dst, puerto_dst)
         if clave_flujo not in self.flows:
             self.flows[clave_flujo] = {
